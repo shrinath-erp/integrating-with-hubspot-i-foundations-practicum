@@ -1,0 +1,23 @@
+doctype html
+html
+    head
+        title= title
+        meta(name="viewport" content="width=device-width, initial-scale=1")
+        link(rel="stylesheet" href="/css/style.css")
+    body
+        main
+            header.page-header
+                h1 Courses
+                a.button(href="/courses/form") Add a course
+            if courses.length
+                .cards
+                    each course in courses
+                        article.card
+                            each property in properties
+                                if course.properties[property.name]
+                                    .course-property
+                                        h2= property.label
+                                        p= course.properties[property.name]
+                            a(href=`/courses/form?id=${encodeURIComponent(course.id)}`) Edit course
+            else
+                p.empty-state No courses have been added yet.

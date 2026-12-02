@@ -1,0 +1,38 @@
+doctype html
+html
+    head
+        title= title
+        meta(name="viewport" content="width=device-width, initial-scale=1")
+        link(rel="stylesheet" href="/css/style.css")
+    body
+        main
+            h1= recordId ? 'Edit course' : 'Add a course'
+            form.form-wrapper(method="post" action="/courses")
+                input(type="hidden" name="recordId" value=recordId)
+                each property in properties
+                    .form-field
+                        label(for=property.name)
+                            | #{property.label}
+                            if property.required
+                                |  *
+                        if property.type === 'bool' || property.type === 'boolean'
+                            select(id=property.name name=property.name required=property.required)
+                                option(value="" selected=property.value === '') Select an option
+                                option(value="true" selected=property.value === 'true') Yes
+                                option(value="false" selected=property.value === 'false') No
+                        else if property.options && property.options.length
+                            select(id=property.name name=property.name required=property.required)
+                                option(value="" selected=property.value === '') Select an option
+                                each option in property.options
+                                    option(value=option.value selected=property.value === option.value)= option.label
+                        else
+                            input(
+                                id=property.name
+                                type="text"
+                                name=property.name
+                                value=property.value
+                                required=property.required
+                            )
+                .form-actions
+                    button(type="submit")= recordId ? 'Save changes' : 'Create course'
+                    a(href="/") Cancel

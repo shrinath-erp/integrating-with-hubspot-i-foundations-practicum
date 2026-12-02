@@ -1,0 +1,98 @@
+@import url('https://fonts.googleapis.com/css2?family=Roboto&display=swap');
+
+body, * {
+    font-family: 'Roboto', sans-serif;
+    margin: 0;
+    padding: 0;
+}
+
+h1 {
+    margin: 1rem;
+}
+
+.cards {
+    display: flex;
+    align-items: stretch;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin: 1rem;
+}
+
+.card {
+    flex: 1 1 260px;
+    max-width: 420px;
+    padding: 1rem;
+    border: solid 1px lightgrey;
+    border-radius: 15px;
+    box-shadow: 3px 2px 6px lightgrey;
+}
+
+.card h2 {
+    margin-top: 1rem;
+    font-size: 1rem;
+}
+
+.card p {
+    margin: .25rem 0 .75rem;
+    overflow-wrap: anywhere;
+}
+
+main {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 1rem;
+}
+
+.page-header, .form-actions {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.page-header {
+    justify-content: space-between;
+}
+
+.button, button {
+    display: inline-block;
+    color: #fff;
+    background-color: #2864a5;
+    border: 0;
+    border-radius: 4px;
+    padding: .6rem 1rem;
+    text-decoration: none;
+    cursor: pointer;
+    font: inherit;
+}
+
+.form-wrapper {
+    font-size: 1rem;
+    max-width: 768px;
+    margin: 1rem;
+    padding: 2rem;
+    border: solid 1px lightgrey;
+    border-radius: 15px;
+    box-shadow: 3px 2px 6px lightgrey;
+}
+
+.form-field {
+    margin-bottom: 1rem;
+}
+
+label, input, select {
+    display: block;
+    font-size: inherit;
+}
+
+input[type="text"], select {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    margin-top: .35rem;
+    padding: .5rem;
+}
+
+.empty-state, .error-message {
+    margin: 1rem;
+}
