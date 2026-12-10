@@ -1,0 +1,32 @@
+doctype html
+html(lang="en")
+    head
+        title= title
+        meta(name="viewport" content="width=device-width, initial-scale=1")
+        link(rel="stylesheet" href="/css/style.css")
+    body
+        main
+            header.page-header
+                h1 Courses
+                a.button(href="/update-cobj") Add to this table
+            if errorMessage
+                p.error-message= errorMessage
+            if courses && courses.length
+                .table-wrapper
+                    table.courses-table
+                        thead
+                            tr
+                                each property in properties
+                                    th(scope="col")= property.label
+                                th(scope="col") Associated Contact
+                                th(scope="col") Actions
+                        tbody
+                            each course in courses
+                                tr
+                                    each property in properties
+                                        td= (course.properties && course.properties[property.name]) || ''
+                                    td= course.associatedContact || '—'
+                                    td
+                                        a(href=`/update-cobj?id=${encodeURIComponent(course.id)}`) Edit
+            else
+                p.empty-state No courses have been added yet.

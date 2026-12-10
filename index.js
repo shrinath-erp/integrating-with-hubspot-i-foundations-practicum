@@ -1,3 +1,4 @@
+require('dotenv').config();
 const express = require('express');
 const axios = require('axios');
 const app = express();
@@ -8,64 +9,251 @@ app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 
 const HUBSPOT_API = 'https://api.hubapi.com';
-const PRIVATE_APP_ACCESS = process.env.PRIVATE_APP_ACCESS;
-const COURSE_OBJECT_TYPE = process.env.HUBSPOT_COURSE_OBJECT_TYPE || 'courses';
 
-function hubSpotHeaders() {
-    if (!PRIVATE_APP_ACCESS) {
-        const error = new Error('Set the PRIVATE_APP_ACCESS environment variable to your HubSpot private app token.');
+function hubSpotConfig() {
+    const privateAppAccess = (process.env.PRIVATE_APP_ACCESS || '').trim();
+    const courseObjectType = (process.env.HUBSPOT_COURSE_OBJECT_TYPE || '').trim();
+
+    if (!privateAppAccess) {
+        const error = new Error('Missing PRIVATE_APP_ACCESS. Set your HubSpot private app access token in .env.');
+        error.statusCode = 503;
+        throw error;
+    }
+
+    if (!courseObjectType) {
+        const error = new Error('Missing HUBSPOT_COURSE_OBJECT_TYPE. Set your HubSpot custom object type ID in .env.');
         error.statusCode = 503;
         throw error;
     }
 
     return {
-        Authorization: `Bearer ${PRIVATE_APP_ACCESS}`,
-        'Content-Type': 'application/json'
+        courseObjectType,
+        headers: {
+            Authorization: `Bearer ${privateAppAccess}`,
+            'Content-Type': 'application/json'
+        }
     };
 }
 
-async function getCourseSchema(headers) {
-    const url = `${HUBSPOT_API}/crm-object-schemas/v3/schemas/${encodeURIComponent(COURSE_OBJECT_TYPE)}`;
+async function getCourseSchema({ courseObjectType, headers }) {
+    const url = `${HUBSPOT_API}/crm/v3/schemas/${encodeURIComponent(courseObjectType)}`;
     const response = await axios.get(url, { headers });
     return response.data;
 }
 
-function editableProperties(schema) {
-    return (schema.properties || []).filter((property) => (
-        property.name &&
-        !(property.modificationMetadata && property.modificationMetadata.readOnlyValue)
-    ));
+async function getCourseProperties({ courseObjectType, headers }) {
+    const url = `${HUBSPOT_API}/crm/v3/properties/${encodeURIComponent(courseObjectType)}`;
+    const response = await axios.get(url, { headers });
+    return response.data.results || [];
 }
 
-function renderRouteError(res, error) {
-    const hubSpotMessage = error.response && error.response.data && error.response.data.message;
-    const message = hubSpotMessage || error.message || 'An unexpected error occurred.';
+function formatContactDisplay(contact) {
+    const props = (contact && contact.properties) || {};
+    const fullName = [props.firstname, props.lastname].filter(Boolean).join(' ').trim();
+    const email = (props.email || '').trim();
 
+    if (fullName && email) {
+        return { name: fullName, label: `${fullName} (${email})` };
+    }
+    if (fullName) {
+        return { name: fullName, label: fullName };
+    }
+    if (email) {
+        return { name: email, label: email };
+    }
+    return { name: `Contact ${contact.id}`, label: `Contact ${contact.id}` };
+}
+
+async function getContacts({ headers }) {
+    const url = `${HUBSPOT_API}/crm/v3/objects/contacts`;
+    const response = await axios.get(url, {
+        headers,
+        params: {
+            limit: 100,
+            properties: 'firstname,lastname,email'
+        }
+    });
+
+    return (response.data.results || []).map((contact) => {
+        const display = formatContactDisplay(contact);
+        return {
+            id: String(contact.id),
+            name: display.name,
+            label: display.label
+        };
+    });
+}
+
+async function getContactAssociationDefinition(config, schema) {
+    const labelsUrl = `${HUBSPOT_API}/crm/v4/associations/${encodeURIComponent(config.courseObjectType)}/contacts/labels`;
+    try {
+        const response = await axios.get(labelsUrl, { headers: config.headers });
+        const results = response.data.results || [];
+        const preferred = results.find((item) => item.category === 'USER_DEFINED' && item.label == null) || results[0];
+        if (preferred && preferred.typeId != null) {
+            return {
+                associationCategory: preferred.category || 'USER_DEFINED',
+                associationTypeId: Number(preferred.typeId)
+            };
+        }
+    } catch (error) {
+        if (error.response && error.response.status !== 404) {
+            throw error;
+        }
+    }
+
+    const schemaAssoc = (schema.associations || []).find(
+        (assoc) => assoc.fromObjectTypeId === config.courseObjectType && (assoc.toObjectTypeId === '0-1' || assoc.toObjectTypeId === 'contacts')
+    );
+    if (schemaAssoc && schemaAssoc.id != null) {
+        return {
+            associationCategory: 'USER_DEFINED',
+            associationTypeId: Number(schemaAssoc.id)
+        };
+    }
+
+    const err = new Error('The Courses custom object is not associated with Contacts in HubSpot.');
+    err.statusCode = 400;
+    throw err;
+}
+
+async function associateCourseWithContact(config, schema, courseId, contactId) {
+    const definition = await getContactAssociationDefinition(config, schema);
+    const url = `${HUBSPOT_API}/crm/v4/objects/${encodeURIComponent(config.courseObjectType)}/${encodeURIComponent(courseId)}/associations/contacts/${encodeURIComponent(contactId)}`;
+    await axios.put(url, [definition], { headers: config.headers });
+}
+
+function isCustomEditableProperty(property, primaryDisplayProperty) {
+    if (!property || !property.name) {
+        return false;
+    }
+    if (property.modificationMetadata && property.modificationMetadata.readOnlyValue) {
+        return false;
+    }
+    if (property.hidden || property.name.startsWith('hs_') || property.name === 'hubspot_owner_id') {
+        return false;
+    }
+    if (property.hubspotDefined && property.name !== 'name' && property.name !== primaryDisplayProperty) {
+        return false;
+    }
+    return true;
+}
+
+function editableProperties(schema, propertyList) {
+    const primary = schema.primaryDisplayProperty || 'name';
+    const rawProperties = (schema.properties && schema.properties.length) ? schema.properties : (propertyList || []);
+    const filtered = rawProperties.filter((property) => isCustomEditableProperty(property, primary));
+    return filtered.sort((a, b) => {
+        if (a.name === 'name' || a.name === primary) return -1;
+        if (b.name === 'name' || b.name === primary) return 1;
+        return 0;
+    });
+}
+
+async function fetchSchemaAndProperties(config) {
+    const schema = await getCourseSchema(config);
+    const propertyList = (schema.properties && schema.properties.length)
+        ? schema.properties
+        : await getCourseProperties(config);
+    return {
+        schema,
+        properties: editableProperties(schema, propertyList)
+    };
+}
+
+function formatHubSpotError(error) {
+    if (error.response) {
+        const status = error.response.status;
+        const hubSpotMessage = error.response.data && error.response.data.message;
+        const detail = hubSpotMessage ? `: ${hubSpotMessage}` : '';
+
+        if (status === 400) {
+            return { statusCode: 400, message: `Invalid HubSpot API request (400)${detail}` };
+        }
+        if (status === 401) {
+            return { statusCode: 401, message: 'HubSpot authentication failed (401). Check PRIVATE_APP_ACCESS in .env.' };
+        }
+        if (status === 403) {
+            return { statusCode: 403, message: `HubSpot permission denied (403). Check your private app scopes${detail}` };
+        }
+        if (status === 404) {
+            return { statusCode: 404, message: `HubSpot resource not found (404). Check HUBSPOT_COURSE_OBJECT_TYPE in .env${detail}` };
+        }
+        if (status === 429) {
+            return { statusCode: 429, message: 'HubSpot API rate limit reached (429). Please wait and try again.' };
+        }
+        return {
+            statusCode: status || 502,
+            message: hubSpotMessage || 'HubSpot API request failed.'
+        };
+    }
+
+    return {
+        statusCode: error.statusCode || 500,
+        message: error.message || 'An unexpected error occurred.'
+    };
+}
+
+function renderRouteError(res, error, contextPrefix) {
+    const formatted = formatHubSpotError(error);
+    const message = contextPrefix ? `${contextPrefix}: ${formatted.message}` : formatted.message;
     console.error('Course request failed:', message);
-    res.status(error.statusCode || (error.response ? 502 : 500)).render('error', {
+    res.status(formatted.statusCode).render('error', {
         title: 'Course request failed',
         message
     });
 }
 
-// Route 1: list course records on the homepage.
+function inputTypeForProperty(property) {
+    if (property.type === 'number') return 'number';
+    if (property.type === 'date' || property.type === 'datetime') return 'date';
+    if (property.fieldType === 'email') return 'email';
+    if (property.fieldType === 'url') return 'url';
+    return 'text';
+}
+
+function extractAssociatedContactIds(record) {
+    const results = record && record.associations && record.associations.contacts && record.associations.contacts.results;
+    if (!Array.isArray(results)) {
+        return [];
+    }
+    return [...new Set(results.map((item) => String(item.id)))];
+}
+
+// Route 1: fetch custom object records (with Contact associations) and render homepage table.
 app.get('/', async (req, res) => {
     try {
-        const headers = hubSpotHeaders();
-        const schema = await getCourseSchema(headers);
-        const properties = editableProperties(schema);
-        const url = `${HUBSPOT_API}/crm/v3/objects/${encodeURIComponent(COURSE_OBJECT_TYPE)}`;
+        const config = hubSpotConfig();
+        const [{ properties }, contacts] = await Promise.all([
+            fetchSchemaAndProperties(config),
+            getContacts(config)
+        ]);
+        const contactNameById = new Map(contacts.map((contact) => [contact.id, contact.name]));
+
+        const url = `${HUBSPOT_API}/crm/v3/objects/${encodeURIComponent(config.courseObjectType)}`;
         const response = await axios.get(url, {
-            headers,
+            headers: config.headers,
             params: {
                 limit: 100,
-                properties: properties.map((property) => property.name).join(',')
+                properties: properties.map((property) => property.name).join(','),
+                associations: 'contacts'
             }
         });
 
-        res.render('courses', {
-            title: 'Courses | HubSpot',
-            courses: response.data.results,
+        const courses = (response.data.results || []).map((course) => {
+            const contactIds = extractAssociatedContactIds(course);
+            const associatedContact = contactIds
+                .map((id) => contactNameById.get(id) || `Contact ${id}`)
+                .join(', ');
+            return {
+                ...course,
+                associatedContact
+            };
+        });
+
+        res.render('homepage', {
+            title: 'Courses | Integrating With HubSpot I Practicum',
+            courses,
             properties
         });
     } catch (error) {
@@ -73,32 +261,43 @@ app.get('/', async (req, res) => {
     }
 });
 
-// Route 2: render a blank form or load a course for editing.
-app.get('/courses/form', async (req, res) => {
+// Route 2: render the custom object creation (or edit) form with Contacts dropdown.
+app.get('/update-cobj', async (req, res) => {
     try {
-        const headers = hubSpotHeaders();
-        const schema = await getCourseSchema(headers);
-        const properties = editableProperties(schema);
+        const config = hubSpotConfig();
+        const [{ schema, properties }, contacts] = await Promise.all([
+            fetchSchemaAndProperties(config),
+            getContacts(config)
+        ]);
         const recordId = req.query.id;
         let record = null;
 
         if (recordId) {
-            const url = `${HUBSPOT_API}/crm/v3/objects/${encodeURIComponent(COURSE_OBJECT_TYPE)}/${encodeURIComponent(recordId)}`;
+            const url = `${HUBSPOT_API}/crm/v3/objects/${encodeURIComponent(config.courseObjectType)}/${encodeURIComponent(recordId)}`;
             const response = await axios.get(url, {
-                headers,
-                params: { properties: properties.map((property) => property.name).join(',') }
+                headers: config.headers,
+                params: {
+                    properties: properties.map((property) => property.name).join(','),
+                    associations: 'contacts'
+                }
             });
             record = response.data;
         }
 
         const requiredProperties = new Set(schema.requiredProperties || []);
-        res.render('course-form', {
-            title: record ? 'Edit course | HubSpot' : 'Add course | HubSpot',
+        const primary = schema.primaryDisplayProperty || 'name';
+        const associatedIds = extractAssociatedContactIds(record);
+
+        res.render('updates', {
+            title: 'Update Custom Object Form | Integrating With HubSpot I Practicum',
             properties: properties.map((property) => ({
                 ...property,
-                required: requiredProperties.has(property.name),
-                value: record ? (record.properties[property.name] || '') : ''
+                inputType: inputTypeForProperty(property),
+                required: requiredProperties.has(property.name) || property.name === 'name' || property.name === primary,
+                value: record && record.properties ? (record.properties[property.name] || '') : ''
             })),
+            contacts,
+            selectedContactId: associatedIds[0] || '',
             recordId: record ? record.id : ''
         });
     } catch (error) {
@@ -106,23 +305,37 @@ app.get('/courses/form', async (req, res) => {
     }
 });
 
-// Route 3: create a course or update the record selected by the edit form.
-app.post('/courses', async (req, res) => {
+// Preserve legacy /courses/form route as a redirect to /update-cobj.
+app.get('/courses/form', (req, res) => {
+    const query = req.query.id ? `?id=${encodeURIComponent(req.query.id)}` : '';
+    res.redirect(`/update-cobj${query}`);
+});
+
+// Route 3: validate submitted form data, create (or update) record, optionally associate Contact, and redirect home.
+async function handleUpsertCourse(req, res) {
+    let createdOrUpdatedId = null;
     try {
-        const headers = hubSpotHeaders();
-        const schema = await getCourseSchema(headers);
-        const properties = editableProperties(schema);
+        const config = hubSpotConfig();
+        const { schema, properties } = await fetchSchemaAndProperties(config);
+        const recordId = req.body.recordId ? String(req.body.recordId).trim() : '';
+        const contactId = req.body.contactId ? String(req.body.contactId).trim() : '';
         const values = {};
 
         properties.forEach((property) => {
             if (Object.prototype.hasOwnProperty.call(req.body, property.name)) {
-                values[property.name] = req.body[property.name];
+                const rawValue = req.body[property.name];
+                if (String(rawValue).trim() !== '') {
+                    values[property.name] = String(rawValue).trim();
+                }
             }
         });
 
-        if (!req.body.recordId) {
-            const requiredProperties = schema.requiredProperties || [];
-            const missingProperty = requiredProperties.find((name) => !String(values[name] || '').trim());
+        if (!recordId) {
+            const requiredSet = new Set(schema.requiredProperties || []);
+            if (properties.some((property) => property.name === 'name')) {
+                requiredSet.add('name');
+            }
+            const missingProperty = Array.from(requiredSet).find((name) => !String(values[name] || '').trim());
             if (missingProperty) {
                 const error = new Error(`Please provide a value for the required property "${missingProperty}".`);
                 error.statusCode = 400;
@@ -130,22 +343,35 @@ app.post('/courses', async (req, res) => {
             }
         }
 
-        const url = `${HUBSPOT_API}/crm/v3/objects/${encodeURIComponent(COURSE_OBJECT_TYPE)}`;
-        if (req.body.recordId) {
-            await axios.patch(`${url}/${encodeURIComponent(req.body.recordId)}`, { properties: values }, { headers });
+        const url = `${HUBSPOT_API}/crm/v3/objects/${encodeURIComponent(config.courseObjectType)}`;
+        if (recordId) {
+            await axios.patch(`${url}/${encodeURIComponent(recordId)}`, { properties: values }, { headers: config.headers });
+            createdOrUpdatedId = recordId;
         } else {
-            await axios.post(url, { properties: values }, { headers });
+            const createRes = await axios.post(url, { properties: values }, { headers: config.headers });
+            createdOrUpdatedId = createRes.data && createRes.data.id;
+        }
+
+        if (contactId && createdOrUpdatedId) {
+            await associateCourseWithContact(config, schema, createdOrUpdatedId, contactId);
         }
 
         res.redirect('/');
     } catch (error) {
-        renderRouteError(res, error);
+        const prefix = createdOrUpdatedId
+            ? 'Course record was saved, but associating it with the selected Contact failed'
+            : null;
+        renderRouteError(res, error, prefix);
     }
-});
+}
+
+app.post('/update-cobj', handleUpsertCourse);
+app.post('/courses', handleUpsertCourse);
 
 if (require.main === module) {
-    app.listen(process.env.PORT || 3000, () => {
-        console.log(`Listening on http://localhost:${process.env.PORT || 3000}`);
+    const port = process.env.PORT || 3000;
+    app.listen(port, () => {
+        console.log(`Listening on http://localhost:${port}`);
     });
 }
 

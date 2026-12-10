@@ -1,44 +1,108 @@
-﻿# Welcome to the Integrating With HubSpot I: Foundations Practicum
+# Integrating With HubSpot I: Foundations Practicum
 
-This repository is for the Integrating With HubSpot I: Foundations course. This practicum is one of two requirements for receiving your Integrating With HubSpot I: Foundations certification. You must also take the exam and receive a passing grade (at least 75%).
+A Node.js, Express, Axios, and Pug web application built for the HubSpot Academy **Integrating With HubSpot I: Foundations** certification practicum. It connects to HubSpot's CRM v3 API to display records for the **Courses** custom object in an HTML table and create (or edit) records through a form.
 
-To read the full directions, please go to the [practicum instructions](https://app.hubspot.com/academy/l/tracks/1092124/1093824/5493?language=en).
+To review the official practicum directions, see the [HubSpot Academy practicum instructions](https://app.hubspot.com/academy/l/tracks/1092124/1093824/5493?language=en).
 
-**HubSpot developer test account custom object (Courses):** [Open Courses in HubSpot](https://app-na2.hubspot.com/contacts/248029475/objects/2-272639603/views/all/list)
+## HubSpot Developer Test Account & Custom Object Link
 
-## Run the practicum app
+- **Developer Test Account ID:** `248029475`
+- **Courses Custom Object Type ID:** `2-272639603`
+- **Custom Object List View URL:** [https://app.hubspot.com/contacts/248029475/objects/2-272639603/views/all/list](https://app.hubspot.com/contacts/248029475/objects/2-272639603/views/all/list)
+- **URL Structure Reference:** `https://app.hubspot.com/contacts/TEST_ACCOUNT_ID/objects/CUSTOM_OBJECT_ID/views/all/list` *(Note: NA2 portals may redirect to `app-na2.hubspot.com`.)*
 
-1. Create a private app in the same HubSpot account as your Courses object. Enable the `crm.schemas.custom.read`, `crm.objects.custom.read`, and `crm.objects.custom.write` scopes.
-2. Set the private app token and the Courses object type in your environment. Do not commit the token.
+## Technologies Used
 
-   PowerShell:
+- **Node.js** — JavaScript runtime
+- **Express** — HTTP server and routing
+- **Axios** — HubSpot REST API client
+- **Pug** — Server-side HTML templating
+- **dotenv** — Loads environment variables from `.env`
 
-   ```powershell
-   $env:PRIVATE_APP_ACCESS = "your-new-private-app-token"
-   $env:HUBSPOT_COURSE_OBJECT_TYPE = "2-272639603"
-   npm start
+## Prerequisites
+
+- [Node.js](https://nodejs.org/en/download) and npm
+- A HubSpot Developer Test Account
+- A HubSpot Private App created inside that developer test account
+- [Git and GitHub](https://product.hubspot.com/blog/git-and-github-tutorial-for-beginners)
+
+## Required Private App Permissions
+
+Enable all of the following scopes on your HubSpot Private App:
+
+- `crm.schemas.custom.read`
+- `crm.schemas.custom.write`
+- `crm.objects.custom.read`
+- `crm.objects.custom.write`
+- `crm.objects.contacts.read`
+- `crm.objects.contacts.write`
+
+## Custom Object Setup Instructions
+
+1. In your HubSpot Developer Test Account (`248029475`), open **Settings > Data Management > Objects > Custom Objects** and create a **Courses** custom object (`2-272639603`).
+2. Configure at least **three custom properties** on the Courses custom object, including:
+   - **Display name:** `Name`
+   - **Internal name:** `name`
+   - **Type:** `string`
+   - **Field type:** `text`
+3. Add at least two additional custom properties for your Courses object. The app reads the schema dynamically from HubSpot and filters out hidden and HubSpot system properties.
+
+## Installation
+
+1. Clone your forked repository and open the project directory.
+2. Install dependencies:
+
+   ```bash
+   npm install
    ```
 
-   `HUBSPOT_COURSE_OBJECT_TYPE` must be the custom object's API object type ID or fully qualified name (for example, `2-1234567` or `p1234567_courses`). The app defaults to `courses` if it is not set.
-3. Open [http://localhost:3000](http://localhost:3000). The app reads the object's properties from HubSpot to build the course list and create/edit form.
+## Environment Variable Setup
 
-___
-## Tips:
-- Commit to your repository often. Even if you make small tweaks to your code, itâ€™s best to be committing to your repository frequently.
-- The subject of the custom object is up to you. Feel free to get creative!
-- Please create a test account and configure your private app access token as an environment variable; do not put it in your repository.
-- Ensure you re-merge any working branches into the main branch.
-- DO NOT ADD YOUR PRIVATE APP TOKEN TO YOUR REPOSITORY.
+1. Copy `.env.example` to `.env` in the project root (never commit `.env` or any token):
 
-## Pre-requisites:
-- Using [Node](https://nodejs.org/en/download) and node packages
-- Using [Express](https://expressjs.com/en/starter/installing.html)
-- Using [Axios](https://axios-http.com/docs/intro)
-- Using [Pug templating system](https://pugjs.org/api/getting-started.html)
-- Using the command line
-- Using [Git and GitHub](https://product.hubspot.com/blog/git-and-github-tutorial-for-beginners)
+   ```env
+   PRIVATE_APP_ACCESS=your_private_app_access_token
+   HUBSPOT_COURSE_OBJECT_TYPE=your_custom_object_type_id
+   PORT=3000
+   ```
 
-## Requirements
-- All work must be your own. During the grading process we will check the revision history. Submissions that do not meet this requirement will not be considered.
-- You must have at least two new routes in your index.js file and one new pug template for the homepage.
-- You must create a developer test account and link to it in your README.md file. Submissions that do not meet this requirement will not be considered.
+2. Replace the placeholders in `.env` with your actual HubSpot Private App access token and custom object type ID (for example, `2-272639603`).
+
+## Running the Application
+
+Start the server using:
+
+```bash
+npm start
+```
+
+Or run the development script:
+
+```bash
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+## Application Routes
+
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/` | Fetches custom object schema/properties and records from HubSpot, then renders `views/homepage.pug` as an HTML table with an **Add to this table** link. |
+| `GET` | `/update-cobj` | Fetches custom object schema/properties (and optional existing record by `?id=`) and renders `views/updates.pug` with title `Update Custom Object Form \| Integrating With HubSpot I Practicum`. |
+| `POST` | `/update-cobj` | Validates required fields, excludes empty optional fields and system/read-only properties, creates (or updates) the record in HubSpot, and redirects to `/`. |
+
+## HubSpot API Integration
+
+All requests go to `https://api.hubapi.com` using `Authorization: Bearer <PRIVATE_APP_ACCESS>`:
+
+- **Schema:** `GET /crm/v3/schemas/{objectTypeId}` (and fallback `GET /crm/v3/properties/{objectTypeId}`)
+- **List Records:** `GET /crm/v3/objects/{objectTypeId}`
+- **Create Record:** `POST /crm/v3/objects/{objectTypeId}`
+- **Error Handling:** Handles `400`, `401`, `403`, `404`, and `429` HubSpot API responses with clear status codes and error messages rendered via `views/error.pug`.
+
+## Tips & Requirements
+
+- Commit frequently on a working branch and merge into `main` before submitting.
+- Never commit `.env` or any private app access token to GitHub.
+- All work must be your own, with at least two new routes in `index.js`, Pug templates for homepage and form updates, and a valid test account link in `README.md`.
