@@ -123,6 +123,30 @@ async function associateCourseWithContact(config, schema, courseId, contactId) {
     await axios.put(url, [definition], { headers: config.headers });
 }
 
+async function removeCourseContactAssociation(config, courseId, contactId) {
+    const url = `${HUBSPOT_API}/crm/v4/objects/${encodeURIComponent(config.courseObjectType)}/${encodeURIComponent(courseId)}/associations/contacts/${encodeURIComponent(contactId)}`;
+    await axios.delete(url, { headers: config.headers });
+}
+
+async function syncCourseContactAssociation(config, schema, courseId, nextContactId) {
+    const recordUrl = `${HUBSPOT_API}/crm/v3/objects/${encodeURIComponent(config.courseObjectType)}/${encodeURIComponent(courseId)}`;
+    const existingRes = await axios.get(recordUrl, {
+        headers: config.headers,
+        params: { associations: 'contacts' }
+    });
+    const existingIds = extractAssociatedContactIds(existingRes.data);
+
+    for (const existingId of existingIds) {
+        if (existingId !== nextContactId) {
+            await removeCourseContactAssociation(config, courseId, existingId);
+        }
+    }
+
+    if (nextContactId && !existingIds.includes(nextContactId)) {
+        await associateCourseWithContact(config, schema, courseId, nextContactId);
+    }
+}
+
 function isCustomEditableProperty(property, primaryDisplayProperty) {
     if (!property || !property.name) {
         return false;
@@ -139,10 +163,24 @@ function isCustomEditableProperty(property, primaryDisplayProperty) {
     return true;
 }
 
+function normalizePropertyOptions(options) {
+    if (!Array.isArray(options)) {
+        return [];
+    }
+    return options
+        .filter((option) => option && !option.hidden)
+        .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+}
+
 function editableProperties(schema, propertyList) {
     const primary = schema.primaryDisplayProperty || 'name';
-    const rawProperties = (schema.properties && schema.properties.length) ? schema.properties : (propertyList || []);
-    const filtered = rawProperties.filter((property) => isCustomEditableProperty(property, primary));
+    const rawProperties = (propertyList && propertyList.length) ? propertyList : (schema.properties || []);
+    const filtered = rawProperties
+        .filter((property) => isCustomEditableProperty(property, primary))
+        .map((property) => ({
+            ...property,
+            options: normalizePropertyOptions(property.options)
+        }));
     return filtered.sort((a, b) => {
         if (a.name === 'name' || a.name === primary) return -1;
         if (b.name === 'name' || b.name === primary) return 1;
@@ -152,9 +190,14 @@ function editableProperties(schema, propertyList) {
 
 async function fetchSchemaAndProperties(config) {
     const schema = await getCourseSchema(config);
-    const propertyList = (schema.properties && schema.properties.length)
-        ? schema.properties
-        : await getCourseProperties(config);
+    let propertyList = [];
+    try {
+        propertyList = await getCourseProperties(config);
+    } catch (error) {
+        if (!schema.properties || !schema.properties.length) {
+            throw error;
+        }
+    }
     return {
         schema,
         properties: editableProperties(schema, propertyList)
@@ -220,13 +263,40 @@ function extractAssociatedContactIds(record) {
     return [...new Set(results.map((item) => String(item.id)))];
 }
 
+async function safeGetContacts(config) {
+    try {
+        return await getContacts(config);
+    } catch (error) {
+        console.warn('Skipping Contacts lookup:', formatHubSpotError(error).message);
+        return [];
+    }
+}
+
+function formatPropertyDisplayValue(property, rawValue) {
+    if (rawValue == null || rawValue === '') {
+        return '';
+    }
+    const stringValue = String(rawValue);
+    if (property.type === 'bool' || property.type === 'boolean') {
+        if (stringValue === 'true') return 'Yes';
+        if (stringValue === 'false') return 'No';
+    }
+    if (Array.isArray(property.options) && property.options.length) {
+        const match = property.options.find((option) => option.value === stringValue);
+        if (match && match.label) {
+            return match.label;
+        }
+    }
+    return stringValue;
+}
+
 // Route 1: fetch custom object records (with Contact associations) and render homepage table.
 app.get('/', async (req, res) => {
     try {
         const config = hubSpotConfig();
         const [{ properties }, contacts] = await Promise.all([
             fetchSchemaAndProperties(config),
-            getContacts(config)
+            safeGetContacts(config)
         ]);
         const contactNameById = new Map(contacts.map((contact) => [contact.id, contact.name]));
 
@@ -245,8 +315,14 @@ app.get('/', async (req, res) => {
             const associatedContact = contactIds
                 .map((id) => contactNameById.get(id) || `Contact ${id}`)
                 .join(', ');
+            const displayProperties = {};
+            properties.forEach((property) => {
+                const rawValue = course.properties ? course.properties[property.name] : '';
+                displayProperties[property.name] = formatPropertyDisplayValue(property, rawValue);
+            });
             return {
                 ...course,
+                displayProperties,
                 associatedContact
             };
         });
@@ -267,7 +343,7 @@ app.get('/update-cobj', async (req, res) => {
         const config = hubSpotConfig();
         const [{ schema, properties }, contacts] = await Promise.all([
             fetchSchemaAndProperties(config),
-            getContacts(config)
+            safeGetContacts(config)
         ]);
         const recordId = req.query.id;
         let record = null;
@@ -311,7 +387,7 @@ app.get('/courses/form', (req, res) => {
     res.redirect(`/update-cobj${query}`);
 });
 
-// Route 3: validate submitted form data, create (or update) record, optionally associate Contact, and redirect home.
+// Route 3: create a new CRM record (or update an existing one), manage Contact association, and redirect home.
 async function handleUpsertCourse(req, res) {
     let createdOrUpdatedId = null;
     try {
@@ -323,9 +399,9 @@ async function handleUpsertCourse(req, res) {
 
         properties.forEach((property) => {
             if (Object.prototype.hasOwnProperty.call(req.body, property.name)) {
-                const rawValue = req.body[property.name];
-                if (String(rawValue).trim() !== '') {
-                    values[property.name] = String(rawValue).trim();
+                const trimmedValue = String(req.body[property.name]).trim();
+                if (recordId || trimmedValue !== '') {
+                    values[property.name] = trimmedValue;
                 }
             }
         });
@@ -347,26 +423,26 @@ async function handleUpsertCourse(req, res) {
         if (recordId) {
             await axios.patch(`${url}/${encodeURIComponent(recordId)}`, { properties: values }, { headers: config.headers });
             createdOrUpdatedId = recordId;
+            await syncCourseContactAssociation(config, schema, recordId, contactId);
         } else {
             const createRes = await axios.post(url, { properties: values }, { headers: config.headers });
             createdOrUpdatedId = createRes.data && createRes.data.id;
-        }
-
-        if (contactId && createdOrUpdatedId) {
-            await associateCourseWithContact(config, schema, createdOrUpdatedId, contactId);
+            if (contactId && createdOrUpdatedId) {
+                await associateCourseWithContact(config, schema, createdOrUpdatedId, contactId);
+            }
         }
 
         res.redirect('/');
     } catch (error) {
         const prefix = createdOrUpdatedId
-            ? 'Course record was saved, but associating it with the selected Contact failed'
+            ? 'Course record was saved, but updating the Contact association failed'
             : null;
         renderRouteError(res, error, prefix);
     }
 }
 
-app.post('/update-cobj', handleUpsertCourse);
-app.post('/courses', handleUpsertCourse);
+app.post('/update-cobj', (req, res) => handleUpsertCourse(req, res));
+app.post('/courses', (req, res) => handleUpsertCourse(req, res));
 
 if (require.main === module) {
     const port = process.env.PORT || 3000;

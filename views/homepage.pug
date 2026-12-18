@@ -24,7 +24,7 @@ html(lang="en")
                             each course in courses
                                 tr
                                     each property in properties
-                                        td= (course.properties && course.properties[property.name]) || ''
+                                        td= (course.displayProperties && course.displayProperties[property.name]) || (course.properties && course.properties[property.name]) || ''
                                     td= course.associatedContact || '—'
                                     td
                                         a(href=`/update-cobj?id=${encodeURIComponent(course.id)}`) Edit

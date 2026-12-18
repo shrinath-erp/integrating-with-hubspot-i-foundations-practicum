@@ -88,9 +88,9 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/` | Fetches custom object schema/properties and records from HubSpot, then renders `views/homepage.pug` as an HTML table with an **Add to this table** link. |
-| `GET` | `/update-cobj` | Fetches custom object schema/properties (and optional existing record by `?id=`) and renders `views/updates.pug` with title `Update Custom Object Form \| Integrating With HubSpot I Practicum`. |
-| `POST` | `/update-cobj` | Validates required fields, excludes empty optional fields and system/read-only properties, creates (or updates) the record in HubSpot, and redirects to `/`. |
+| `GET` | `/` | Fetches custom object schema/properties, records, and associated Contacts from HubSpot, then renders `views/homepage.pug` as an HTML table with an **Add to this table** link. |
+| `GET` | `/update-cobj` | Fetches custom object schema/properties and HubSpot Contacts (plus optional existing record by `?id=`) and renders `views/updates.pug` with title `Update Custom Object Form \| Integrating With HubSpot I Practicum`. |
+| `POST` | `/update-cobj` | Validates required fields, excludes empty optional fields on creation and system/read-only properties, creates (or updates) the record in HubSpot, syncs optional Contact association, and redirects to `/`. |
 
 ## HubSpot API Integration
 
@@ -98,7 +98,8 @@ All requests go to `https://api.hubapi.com` using `Authorization: Bearer <PRIVAT
 
 - **Schema:** `GET /crm/v3/schemas/{objectTypeId}` (and fallback `GET /crm/v3/properties/{objectTypeId}`)
 - **List Records:** `GET /crm/v3/objects/{objectTypeId}`
-- **Create Record:** `POST /crm/v3/objects/{objectTypeId}`
+- **Create / Update Record:** `POST /crm/v3/objects/{objectTypeId}` and `PATCH /crm/v3/objects/{objectTypeId}/{recordId}`
+- **Contacts & Associations:** `GET /crm/v3/objects/contacts`, `GET /crm/v4/associations/{objectTypeId}/contacts/labels`, `PUT /crm/v4/objects/{objectTypeId}/{courseId}/associations/contacts/{contactId}`, and `DELETE` on edit when replacing/clearing an association
 - **Error Handling:** Handles `400`, `401`, `403`, `404`, and `429` HubSpot API responses with clear status codes and error messages rendered via `views/error.pug`.
 
 ## Tips & Requirements
